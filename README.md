@@ -61,28 +61,80 @@ Copied into `<project>/` by `setup.sh`.
 
 ---
 
-## Typical Pipeline
+## Step-by-Step Video Generation Process
 
+### 1. Pre-flight Check & Project Setup
+Verify your environment has Python 3 (`numpy`, `Pillow`, `selenium`), `ffmpeg`, and `chromium` + `chromedriver` (or Node + Playwright):
 ```bash
-# 1. Initialize project
+command -v ffmpeg chromium chromedriver node
+python3 -c "import selenium, numpy, PIL"
+```
+Initialize a new short project (copies `engine/`, `tools/`, `three.module.js`, pre-stripped `toonbase.js`, and starter templates):
+```bash
 bash kit/tools/setup.sh ~/shorts/my-short
 cd ~/shorts/my-short
+```
 
-# 2. Align voiceover timing
+### 2. Study References & Prepare Script / Voiceover
+* Review `reference/Ref-1.mp4` … `Ref-6.mp4` for target framing, inked 3D style, lighting shifts, and pacing.
+* Place your narrator audio (`voice.mp3`) and transcript (`script.txt`) in the project directory. Never re-time or speed-alter the voiceover.
+
+### 3. Align Voiceover Timing
+Generate word- and phrase-level timestamps (`work/words.json`, `work/phrases.json`):
+```bash
 python3 timing.py voice.mp3 script.txt --out work
+```
+* Uses `faster-whisper` / `openai-whisper` if installed; otherwise falls back to `ffmpeg silencedetect` + syllable-weighted alignment against `script.txt`.
+* Total frame count is `round(duration × 30)` at `30 fps`.
 
-# 3. Edit web/story.js, web/main.js, web/roman.js (rebuild toon.js after cast edits)
-cat web/toonbase.js web/roman.js > web/toon.js
+### 4. Write the Shot Plan (`work/PLAN.md`)
+Map each phrase in `work/phrases.json` to a shot row: frame range (`a`–`b`), spoken words, setting, lighting preset (`day`, `golden`, `night`, etc.), camera move, character poses/expressions, and SFX cues. Keep a visual change every 2–4 seconds and land reactions 0–3 frames before their trigger word.
 
-# 4. Look-check stills + contact sheet
-python3 render.py stills/a "5,40,120" --workers 4
+### 5. Build Cast, 3D World, and Choreography
+1. **Cast (`web/roman.js` → `web/toon.js`)**: Add outfits, headgear, props, and expressions on top of `toonbase.js`. Avoid reusing top-level names from `toonbase.js` (`mul`, `shade`, `mix`, `SKIN`, `INK`, `fx*`). Rebuild `web/toon.js` after every edit:
+   ```bash
+   cat web/toonbase.js web/roman.js > web/toon.js
+   ```
+2. **3D World (`web/main.js`)**: Replace the world section between `// ---------- world ----------` and `// ---------- cards ----------` and update `worldState()` using `paint.js` textures and toon/ink materials.
+3. **Shot Choreography (`web/story.js`)**: Define `SHOTS`, `TOTAL`, `shotAt`, `camAt`, `dofAt`, `LIGHTS`/`lightFor`, `worldAt`, `actorsAt(f, T)`, and `fxAt(f, T)` using `motion.js` helpers.
+
+### 6. Stills Look-Check & Staging QA
+Render representative frames across every shot and stitch a contact sheet before committing to a full render:
+```bash
+python3 render.py stills/a "5,40,120,240" --workers 4
 python3 sheet.py stills/a stills/sheet_a.jpg
+```
+Inspect `stills/sheet_a.jpg` for:
+* Narrow `9:16` vertical framing (stage in depth; pull cameras back if props/characters clip).
+* Occluded faces/hero characters behind pillars, roofs, or railings.
+* Missing ink outlines, mirrored diegetic text, or missing facial expressions.
+* Patch `web/main.js`, `web/story.js`, or `web/roman.js` and re-check stills until clean.
 
-# 5. Full frame render
-python3 render.py frames "0-591" --workers 4
+### 7. Synthesize & Mix Audio Stems
+1. Update the cue table in `audio.py` to match your shot frames, then generate `music.wav` and `sfx.wav`:
+   ```bash
+   python3 audio.py
+   ```
+2. Mix stems with gated-RMS level locking (`music.wav` at **-6.0 dB** / 50% of voice gated RMS; `sfx.wav` at 50% gated RMS with peaks capped at `0.7×` voice peak):
+   ```bash
+   python3 mix.py voice.mp3 music.wav sfx.wav
+   ```
+   Confirm the output prints `music -6.0 dB vs voice` and writes `mix_raw.wav`.
 
-# 6. Synthesize stems, mix, and encode final MP4
-python3 audio.py
-python3 mix.py voice.mp3 music.wav sfx.wav
+### 8. Render All Frames
+Run the parallel headless Chromium renderer (uses `about:blank` + `Blob` ES modules with SwiftShader WebGL):
+```bash
+python3 render.py frames "0-<TOTAL-1>" --workers 4
+```
+* **Resume after interruption:** add `--resume` (or `RESUME=1`) to skip already-rendered `frames/f*.jpg` files.
+* **Animation on twos (optional speedup):** pass step `2` (`python3 render.py frames "0-<TOTAL-1>" 2 0.96 --workers 4`) and duplicate odd frames or adjust `finish.sh` input framerate if you want 2× faster rendering.
+
+### 9. Encode Final MP4 & Run QA
+Normalize loudness to `-14 LUFS` (`-1.5 dBTP`), encode `1080×1920` `30 fps` H.264 (`CRF 17`) + AAC, and run automated freeze/black-frame and loudness checks:
+```bash
 bash finish.sh "My Short Title"
 ```
+Inspect `out/qa_sheet.jpg` and verify:
+* No `freeze_start` (≥ 0.4 s) or `black_start` warnings in the QA output.
+* Integrated loudness (`I:`) is near `-14.0 LUFS`.
+* Final video `out/My-Short-Title.mp4` matches the voiceover duration and `1080×1920` resolution.
